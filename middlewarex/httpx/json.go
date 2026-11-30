@@ -142,49 +142,84 @@ func JSONDecoder[Req any](opts DecodeOptions) DecodeFunc[Req] {
 
 func decodeJSON[Req any](r *http.Request, opts DecodeOptions) (Req, error) {
 	var req Req
+	body, err := requestJSONReader(r, opts)
+	if err != nil || body == nil {
+		return req, err
+	}
+	if err := decodeRequestJSON(body, &req, opts); err != nil {
+		return req, classifyJSONReadError(err)
+	}
+	return req, nil
+}
+
+// DecodeBorrowedRawJSON validates a single request JSON value and calls consume
+// with its original bytes. The bytes may only be read during consume. Copy
+// them before retaining any part. The callback's error is returned unchanged.
+// An allowed empty body is passed to consume as nil. Consume must be non-nil.
+func (opts DecodeOptions) DecodeBorrowedRawJSON(r *http.Request, consume func([]byte) error) error {
+	body, err := requestJSONReader(r, opts)
+	if err != nil {
+		return err
+	}
+	if body == nil {
+		return consume(nil)
+	}
+	var consumeErr error
+	if err := decodeBorrowedRawJSON(body, opts, func(data []byte) {
+		consumeErr = consume(data)
+	}); err != nil {
+		return classifyJSONReadError(err)
+	}
+	return consumeErr
+}
+
+func requestJSONReader(r *http.Request, opts DecodeOptions) (*bufio.Reader, error) {
 	if r == nil || r.Body == nil || r.Body == http.NoBody {
 		if opts.AllowEmptyBody {
-			return req, nil
+			return nil, nil
 		}
-		return req, middlewarex.BadRequest(io.EOF)
+		return nil, middlewarex.BadRequest(io.EOF)
 	}
 
 	body := bufio.NewReader(r.Body)
 	_, err := body.Peek(1)
 	if errors.Is(err, io.EOF) {
 		if opts.AllowEmptyBody {
-			return req, nil
+			return nil, nil
 		}
-		return req, middlewarex.BadRequest(err)
+		return nil, middlewarex.BadRequest(err)
 	}
 	if err != nil {
-		return req, classifyJSONReadError(err)
+		return nil, classifyJSONReadError(err)
 	}
 	if opts.RequireObject {
 		first, err := firstJSONByte(body)
 		if err != nil {
-			return req, classifyJSONReadError(err)
+			return nil, classifyJSONReadError(err)
 		}
 		if first != '{' {
-			return req, middlewarex.BadRequest(errJSONBodyMustBeObject)
+			return nil, middlewarex.BadRequest(errJSONBodyMustBeObject)
 		}
 	}
+	return body, nil
+}
 
+func decodeLegacyJSON(body io.Reader, dst any, opts DecodeOptions) error {
 	decoder := json.NewDecoder(body)
 	if opts.DisallowUnknownFields {
 		decoder.DisallowUnknownFields()
 	}
-	if err := decoder.Decode(&req); err != nil {
-		return req, classifyJSONReadError(err)
+	if err := decoder.Decode(dst); err != nil {
+		return err
 	}
-	if err := decoder.Decode(new(struct{})); err != io.EOF {
-		if err == nil {
-			return req, middlewarex.BadRequest(errJSONSingleValue)
-		}
-		return req, classifyJSONReadError(err)
+	switch err := decoder.Decode(new(struct{})); err {
+	case io.EOF:
+		return nil
+	case nil:
+		return errJSONSingleValue
+	default:
+		return err
 	}
-
-	return req, nil
 }
 
 func firstJSONByte(body *bufio.Reader) (byte, error) {
@@ -416,9 +451,25 @@ func runtimeMiddlewares[Req, Resp any](rt Runtime) []middlewarex.Middleware[Req,
 	return result
 }
 
+func requestContextLogger(ctx context.Context) *zerolog.Logger {
+	logger := zerolog.Ctx(ctx)
+	if logger == nil || logger.GetLevel() == zerolog.Disabled {
+		return nil
+	}
+	return logger
+}
+
 func logRequestStart(logger middlewarex.Logger, r *http.Request) {
-	if r == nil || (logger == nil && zerolog.Ctx(r.Context()) == nil) {
+	if r == nil {
 		return
+	}
+	ctx := r.Context()
+	var contextLogger *zerolog.Logger
+	if logger == nil {
+		contextLogger = requestContextLogger(ctx)
+		if contextLogger == nil {
+			return
+		}
 	}
 	event := middlewarex.Event{
 		Level:   "info",
@@ -430,15 +481,23 @@ func logRequestStart(logger middlewarex.Logger, r *http.Request) {
 		},
 	}
 	if logger != nil {
-		logger.Log(r.Context(), event)
+		logger.Log(ctx, event)
 		return
 	}
-	logContextEvent(r.Context(), event)
+	logContextEvent(ctx, contextLogger, event)
 }
 
 func logRequestFinish(logger middlewarex.Logger, r *http.Request, startedAt time.Time, status int, err error) {
-	if r == nil || (logger == nil && zerolog.Ctx(r.Context()) == nil) {
+	if r == nil {
 		return
+	}
+	ctx := r.Context()
+	var contextLogger *zerolog.Logger
+	if logger == nil {
+		contextLogger = requestContextLogger(ctx)
+		if contextLogger == nil {
+			return
+		}
 	}
 
 	level := "info"
@@ -458,17 +517,13 @@ func logRequestFinish(logger middlewarex.Logger, r *http.Request, startedAt time
 		},
 	}
 	if logger != nil {
-		logger.Log(r.Context(), event)
+		logger.Log(ctx, event)
 		return
 	}
-	logContextEvent(r.Context(), event)
+	logContextEvent(ctx, contextLogger, event)
 }
 
-func logContextEvent(ctx context.Context, event middlewarex.Event) {
-	logger := zerolog.Ctx(ctx)
-	if logger == nil {
-		return
-	}
+func logContextEvent(ctx context.Context, logger *zerolog.Logger, event middlewarex.Event) {
 	entry := logger.WithLevel(parseLogLevel(event.Level)).
 		Str("name", event.Name).
 		Dur("duration", event.Duration)
