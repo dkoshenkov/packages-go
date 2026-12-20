@@ -30,6 +30,16 @@
 
 - `sqltx`: [README](./sqltx/README.md)
 
+## Выпуск версий
+
+После слияния PR в `main` [Bump Version](.github/workflows/bump-version.yml) проверяет через GitHub API, что коммит из события `push` совпадает с коммитом слияния. На этот коммит публикуется аннотированный тег `vX.Y.Z`. Прямой push и повторный запуск для уже выпущенного коммита пропускаются.
+
+- Отдельное слово `fix` или `fixed` в заголовке PR либо ветка `fixture/*` повышают patch.
+- Остальные PR повышают minor и обнуляют patch.
+- Для повышения major запусти [Bump Major Version](.github/workflows/bump-major.yml) вручную.
+
+При сбое API повтори запуск Bump Version для нужного коммита.
+
 ## Lint
 
 Репозиторий использует строгий `golangci-lint` с конфигом в `.golangci.yml`.

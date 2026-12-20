@@ -1,98 +1,86 @@
 name: Bump Version
 
 on:
-  pull_request_target:
-    types:
-      - closed
+  push:
+    branches: [main]
 
 permissions:
   contents: write
+  pull-requests: read
 
 concurrency:
   group: bump-version-main
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   bump-version:
-    if: github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main'
+    if: github.event.deleted == false
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout main
-        uses: actions/checkout@v4
+      - name: Find the merged PR for this commit
+        id: pr
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          # The push can arrive before GitHub links the merge commit to the PR.
+          for delay in 0 2 5; do
+            sleep "$delay"
+            bump=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
+              jq -r --arg sha "$GITHUB_SHA" '
+                first(.[] | select(.merged_at and .base.ref == "main" and .merge_commit_sha == $sha))
+                | if . == null then empty
+                  elif (.head.ref | test("^fixture/"; "i")) or
+                       (.title | test("(^|[^[:alpha:]])fix(ed)?([^[:alpha:]]|$)"; "i"))
+                  then "patch"
+                  else "minor"
+                  end
+              ')
+            if [[ -n "$bump" ]]; then
+              echo "bump=$bump" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "No merged PR for $GITHUB_SHA on main. Skipping release."
+
+      - name: Check out the merged commit and all tags
+        if: steps.pr.outputs.bump != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
-      - name: Configure git
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-      - name: Decide bump type
-        id: bump
+      - name: Create the next version tag
+        if: steps.pr.outputs.bump != ''
         shell: bash
         env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BUMP_TYPE: ${{ steps.pr.outputs.bump }}
         run: |
           set -euo pipefail
 
-          shopt -s nocasematch
+          latest_release() {
+            git tag --list --sort=version:refname "$@" |
+              awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ { tag = $0 } END { print tag }'
+          }
 
-          bump="minor"
-
-          if [[ "${HEAD_REF}" == fixture/* ]]; then
-            bump="patch"
-          elif [[ "${PR_TITLE}" =~ (^|[^[:alpha:]])fix(ed)?([^[:alpha:]]|$) ]]; then
-            bump="patch"
+          existing=$(latest_release --points-at "$GITHUB_SHA")
+          if [[ -n "$existing" ]]; then
+            echo "$GITHUB_SHA already released as $existing."
+            exit 0
           fi
 
-          echo "bump=${bump}" >> "$GITHUB_OUTPUT"
-          echo "PR title: ${PR_TITLE}"
-          echo "Head ref: ${HEAD_REF}"
-          echo "Selected bump: ${bump}"
-
-      - name: Create next version tag
-        shell: bash
-        env:
-          BUMP_TYPE: ${{ steps.bump.outputs.bump }}
-        run: |
-          set -euo pipefail
-
-          git fetch --tags --force origin
-
-          latest_tag="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)"
-          if [[ -z "${latest_tag}" ]]; then
-            latest_tag="v0.0.0"
-          fi
-
-          version="${latest_tag#v}"
-          IFS='.' read -r major minor patch <<< "${version}"
-
-          case "${BUMP_TYPE}" in
-            patch)
-              patch=$((patch + 1))
-              ;;
-            minor)
-              minor=$((minor + 1))
-              patch=0
-              ;;
-            *)
-              echo "Unknown bump type: ${BUMP_TYPE}"
-              exit 1
-              ;;
+          latest=$(latest_release)
+          latest=${latest:-v0.0.0}
+          IFS=. read -r major minor patch <<< "${latest#v}"
+          case "$BUMP_TYPE" in
+            patch) next="v$major.$minor.$((patch + 1))" ;;
+            minor) next="v$major.$((minor + 1)).0" ;;
+            *) echo "Unexpected bump type: $BUMP_TYPE" >&2; exit 1 ;;
           esac
 
-          next_tag="v${major}.${minor}.${patch}"
-
-          if git rev-parse -q --verify "refs/tags/${next_tag}" >/dev/null 2>&1; then
-            echo "Tag ${next_tag} already exists"
-            exit 1
-          fi
-
-          echo "Latest tag: ${latest_tag}"
-          echo "Next tag: ${next_tag}"
-
-          git tag -a "${next_tag}" -m "Release ${next_tag}"
-          git push origin "${next_tag}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$next" -m "Release $next" "$GITHUB_SHA"
+          git push origin "refs/tags/$next"
