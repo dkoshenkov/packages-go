@@ -1,12 +1,12 @@
 # packages-go
 
-Требуется Go **1.27.4** или новее. CI читает версию из `go.mod`.
+Требуется Go **1.27.5** или новее. CI читает версию из `go.mod`.
 
 Набор переиспользуемых Go-пакетов.
 
 ## Пакеты
 
-- [pgxtx](./pgxtx/README.md) — согласованные снимки PostgreSQL через pgxpool.
+- [pgxtx](./pgxtx/README.md) — транзакции записи и согласованные снимки PostgreSQL через pgxpool.
 
 - `flagx` — typed-обертка над `pflag` с `Default/Validate/OneOf`.
 - `configx` — загрузка конфига в struct из `flag > vault > env > yaml`.
