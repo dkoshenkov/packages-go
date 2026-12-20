@@ -6,7 +6,7 @@
 
 ## Пакеты
 
-- [pgxtx](./pgxtx/README.md) — согласованные снимки PostgreSQL через pgxpool.
+- [pgxtx](./pgxtx/README.md) — транзакции записи и согласованные снимки PostgreSQL через pgxpool.
 
 - `flagx` — typed-обертка над `pflag` с `Default/Validate/OneOf`.
 - `configx` — загрузка конфига в struct из `flag > vault > env > yaml`.

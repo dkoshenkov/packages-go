@@ -3,7 +3,6 @@ package pgxtx
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,16 +16,14 @@ import (
 func ReadSnapshot[T any](ctx context.Context, pool *pgxpool.Pool, rollbackTimeout time.Duration, read func(pgx.Tx) (T, error)) (value T, err error) {
 	var zero T
 	if rollbackTimeout <= 0 {
-		return zero, errors.New("pgxtx: rollback timeout must be positive")
+		return zero, errRollbackTimeout
 	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return zero, err
 	}
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
-		defer cancel()
-		if rollbackErr := tx.Rollback(cleanup); err == nil && rollbackErr != nil {
+		if rollbackErr := rollback(ctx, tx, rollbackTimeout); err == nil && rollbackErr != nil {
 			value, err = zero, rollbackErr
 		}
 	}()
