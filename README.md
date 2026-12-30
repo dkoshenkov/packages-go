@@ -6,6 +6,9 @@
 
 ## Пакеты
 
+- [pgxutil](./pgxutil/README.md) — чтение строк pgx, время UTC и подготовка SQL через Squirrel.
+- [ptr](./ptr/README.md) — значение по умолчанию для указателя.
+- [tokens](./tokens/README.md) — создание токенов и их хеширование.
 - [pgxtx](./pgxtx/README.md) — транзакции записи и согласованные снимки PostgreSQL через pgxpool.
 
 - `flagx` — typed-обертка над `pflag` с `Default/Validate/OneOf`.
